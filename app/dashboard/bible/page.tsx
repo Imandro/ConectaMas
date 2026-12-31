@@ -360,7 +360,7 @@ export default function BiblePage() {
                                 </select>
                                 {translation === 'ntbt' && (
                                     <p className="small text-muted mt-2 mb-0">
-                                        NTBT © BibliaTodo Bible Society · <a href="https://www.bibliatodo.org/es/ntbt/" target="_blank" rel="noreferrer">créditos y licencia</a>
+                                        NTBT © BibliaTodo Bible Society · <a href="https://www.bibliatodo.org/es/ntbt/" target="_blank" rel="noreferrer">página oficial</a> · <Link href="/legal/ntbt-credits">créditos y licencia</Link>
                                     </p>
                                 )}
                             </div>
