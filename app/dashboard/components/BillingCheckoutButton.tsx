@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { CreditCard, Loader2, Smartphone } from "lucide-react";
 import type { ProductCode, PaymentProvider } from "@/app/lib/billing/types";
 import { isCapacitorRuntime } from "@/app/lib/runtime";
+import { trackProductEvent } from '@/app/lib/product-events';
 
 declare global {
     interface Window {
@@ -113,6 +114,7 @@ export default function BillingCheckoutButton({ productCode, label = "Continuar 
     async function checkout(provider: PaymentProvider) {
         setBusy(provider);
         setMessage("");
+        trackProductEvent('premium_checkout_start', { product: productCode, provider });
         try {
             const response = await fetch(`/api/billing/checkout/${provider}`, {
                 method: "POST",
@@ -134,6 +136,7 @@ export default function BillingCheckoutButton({ productCode, label = "Continuar 
         if (!productId || !window.getDigitalGoodsService) return;
         setBusy("google_play");
         setMessage("");
+        trackProductEvent('premium_checkout_start', { product: productCode, provider: 'google_play' });
         let purchaseResponse: any = null;
         try {
             const service = await window.getDigitalGoodsService("https://play.google.com/billing");
@@ -170,6 +173,7 @@ export default function BillingCheckoutButton({ productCode, label = "Continuar 
         if (!productId) return;
         setBusy("google_play");
         setMessage("");
+        trackProductEvent('premium_checkout_start', { product: productCode, provider: 'google_play_native' });
         try {
             const { NativePurchases, PURCHASE_TYPE } = await import("@capgo/native-purchases");
             const storeProduct = (await NativePurchases.getProducts({ productIdentifiers: [productId], productType: PURCHASE_TYPE.SUBS })).products.find((product) => product.identifier === productId);

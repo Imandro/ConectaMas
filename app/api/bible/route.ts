@@ -9,9 +9,14 @@ const PUBLIC_CACHE_HEADERS = {
 };
 
 type BibleBook = { chapters: string[][] };
+type NTBTChapter = { numero: number; versiculos: Array<{ numero: number; texto: string }> };
+type NTBTBook = { nombre: string; capitulos: NTBTChapter[] };
+type NTBTBible = { libros: NTBTBook[] };
 
 const BIBLE_FILE_PATH = path.join(process.cwd(), 'public', 'bible', 'es_rvr.json');
+const NTBT_FILE_PATH = path.join(process.cwd(), 'public', 'bible', 'es_ntbt.json');
 let BIBLE_DATA_CACHE: BibleBook[] | null | undefined;
+let NTBT_DATA_CACHE: NTBTBible | null | undefined;
 
 function loadBibleData(): BibleBook[] | null {
     if (BIBLE_DATA_CACHE !== undefined) return BIBLE_DATA_CACHE;
@@ -35,6 +40,28 @@ function loadBibleData(): BibleBook[] | null {
         BIBLE_DATA_CACHE = null;
     }
     return BIBLE_DATA_CACHE;
+}
+
+function loadNTBTData(): NTBTBible | null {
+    if (NTBT_DATA_CACHE !== undefined) return NTBT_DATA_CACHE;
+    if (!fs.existsSync(NTBT_FILE_PATH)) {
+        NTBT_DATA_CACHE = null;
+        return NTBT_DATA_CACHE;
+    }
+
+    try {
+        let fileContent = fs.readFileSync(NTBT_FILE_PATH, 'utf8');
+        if (fileContent.charCodeAt(0) === 0xFEFF) fileContent = fileContent.slice(1);
+        const parsed: unknown = JSON.parse(fileContent);
+        if (!parsed || typeof parsed !== 'object' || !Array.isArray((parsed as NTBTBible).libros)) {
+            throw new Error('NTBT data must include libros');
+        }
+        NTBT_DATA_CACHE = parsed as NTBTBible;
+    } catch (error) {
+        console.error('[BIBLE] Invalid NTBT data:', error instanceof Error ? error.message : 'unknown error');
+        NTBT_DATA_CACHE = null;
+    }
+    return NTBT_DATA_CACHE;
 }
 
 // Book name mapping from Spanish to indices in es_rvr.json
@@ -61,9 +88,15 @@ export async function GET(request: NextRequest) {
         const { searchParams } = new URL(request.url);
         const book = searchParams.get('book');
         const chapter = searchParams.get('chapter');
+        const translation = searchParams.get('translation') === 'ntbt' ? 'ntbt' : 'rvr';
 
         if (!book || !chapter) {
             return NextResponse.json({ error: "Missing book or chapter" }, { status: 400 });
+        }
+
+        const chapterNumber = Number(chapter);
+        if (!Number.isInteger(chapterNumber) || chapterNumber < 1) {
+            return NextResponse.json({ error: 'Invalid chapter' }, { status: 400 });
         }
 
         const bookIndex = BOOK_MAPPING[book];
@@ -75,6 +108,21 @@ export async function GET(request: NextRequest) {
                 verses: [],
                 text: `El libro "${book}" no está en nuestra base de datos local.`
             }, { status: 200 });
+        }
+
+        if (translation === 'ntbt') {
+            const bibleData = loadNTBTData();
+            const bookData = bibleData?.libros.find((item) => item.nombre === book) ?? bibleData?.libros[bookIndex];
+            const chapterData = bookData?.capitulos[chapterNumber - 1];
+            if (!chapterData) {
+                return NextResponse.json({ error: 'Chapter not found', reference: `${book} ${chapter}`, verses: [], text: '' }, { status: 404 });
+            }
+            const verses = chapterData.versiculos.map((verse) => ({ verse: verse.numero, text: verse.texto }));
+            return NextResponse.json({
+                reference: `${book} ${chapter}`,
+                verses,
+                text: verses.map((verse) => `${verse.verse} ${verse.text}`).join(' '),
+            }, { headers: { ...PUBLIC_CACHE_HEADERS, 'X-Bible-Translation': 'ntbt' } });
         }
 
         const bibleData = loadBibleData();
@@ -98,7 +146,7 @@ export async function GET(request: NextRequest) {
             }, { status: 200 });
         }
 
-        const chapterIdx = parseInt(chapter) - 1;
+        const chapterIdx = chapterNumber - 1;
         const chapterData = bookData.chapters[chapterIdx];
 
         if (!chapterData) {

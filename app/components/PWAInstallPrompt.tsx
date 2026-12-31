@@ -5,6 +5,7 @@ import { Share, PlusSquare, MoreVertical, Download, X, Smartphone } from 'lucide
 import Image from 'next/image';
 import { usePathname } from 'next/navigation';
 import { useLanguage } from '@/app/LanguageContext';
+import { useSession } from 'next-auth/react';
 
 type BeforeInstallPromptEvent = Event & {
     prompt: () => Promise<void>;
@@ -36,15 +37,18 @@ function releaseOverlay(owner: string) {
 
 export default function PWAInstallPrompt() {
     const { t } = useLanguage();
+    const { data: session, status: sessionStatus } = useSession();
     const [showPrompt, setShowPrompt] = useState(false);
     const [platform, setPlatform] = useState<"ios" | "android" | "other" | null>(null);
     const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
     const [isInstalled, setIsInstalled] = useState(false);
     const [isVisible, setIsVisible] = useState(false);
     const pathname = usePathname();
+    const preferenceScope = session?.user?.id ? `user:${session.user.id}` : 'guest';
+    const dismissedKey = `conecta:pwaPromptDismissed:${preferenceScope}`;
 
     useEffect(() => {
-        if (pathname === '/design-preview') {
+        if (sessionStatus === 'loading' || pathname === '/design-preview' || !pathname.startsWith('/dashboard')) {
             setShowPrompt(false);
             return;
         }
@@ -64,8 +68,14 @@ export default function PWAInstallPrompt() {
         // Listen for beforeinstallprompt (Android Chrome)
         let promptTimer: number | undefined;
         const schedulePrompt = () => {
-            if (!localStorage.getItem("pwaPromptDismissed")) {
-                promptTimer = window.setTimeout(() => setShowPrompt(true), 3000);
+            const legacyDismissed = localStorage.getItem('pwaPromptDismissed');
+            const hasDismissed = localStorage.getItem(dismissedKey) || legacyDismissed;
+            if (legacyDismissed && !localStorage.getItem(dismissedKey)) {
+                localStorage.setItem(dismissedKey, 'true');
+            }
+            if (!hasDismissed) {
+                // Give the user time to start the daily route before suggesting installation.
+                promptTimer = window.setTimeout(() => setShowPrompt(true), 15000);
             }
         };
         const handleBeforeInstall = (event: Event) => {
@@ -87,7 +97,7 @@ export default function PWAInstallPrompt() {
         window.addEventListener('appinstalled', handleAppInstalled);
 
         // Fallback for iOS / non-Chrome Android
-        const hasDismissed = localStorage.getItem("pwaPromptDismissed");
+        const hasDismissed = localStorage.getItem(dismissedKey) || localStorage.getItem('pwaPromptDismissed');
         if (!isStandalone && (isIos || isAndroid) && !hasDismissed) {
             setPlatform(isIos ? "ios" : "android");
             schedulePrompt();
@@ -98,7 +108,7 @@ export default function PWAInstallPrompt() {
             window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
             window.removeEventListener('appinstalled', handleAppInstalled);
         };
-    }, [pathname]);
+    }, [dismissedKey, pathname, sessionStatus]);
 
     useEffect(() => {
         if (!showPrompt) {
@@ -126,7 +136,7 @@ export default function PWAInstallPrompt() {
                 setShowPrompt(false);
             }
             setInstallPrompt(null);
-            localStorage.setItem("pwaPromptDismissed", "true");
+            localStorage.setItem(dismissedKey, 'true');
         } else {
             handleClose();
         }
@@ -134,7 +144,7 @@ export default function PWAInstallPrompt() {
 
     const handleClose = () => {
         setShowPrompt(false);
-        localStorage.setItem("pwaPromptDismissed", "true");
+        localStorage.setItem(dismissedKey, 'true');
     };
 
     if (!showPrompt || isInstalled) return null;

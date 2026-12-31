@@ -9,6 +9,7 @@ import BillingCheckoutButton from "@/app/dashboard/components/BillingCheckoutBut
 import PaypalReturnHandler from "@/app/dashboard/components/PaypalReturnHandler";
 import { useLanguage } from "@/app/LanguageContext";
 import { languageLocale } from "@/app/lib/languages";
+import { trackProductEvent } from "@/app/lib/product-events";
 
 type Account = {
     requiresGuardian?: boolean;
@@ -65,6 +66,7 @@ export default function PremiumPage() {
 
     useEffect(() => {
         setAccount(null);
+        trackProductEvent('premium_view');
         refresh().catch(() => setMessage(copy.load_error));
     }, [copy.load_error, refresh]);
 

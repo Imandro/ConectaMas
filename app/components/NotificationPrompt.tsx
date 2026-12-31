@@ -4,6 +4,7 @@ import React, { useState, useEffect } from "react";
 import { X, Bell } from "lucide-react";
 import { usePathname } from 'next/navigation';
 import { useLanguage } from '@/app/LanguageContext';
+import { useSession } from 'next-auth/react';
 
 const OVERLAY_OWNER_KEY = 'conectaOverlayOwner';
 
@@ -29,10 +30,13 @@ export default function NotificationPrompt() {
     const [loading, setLoading] = useState(false);
     const [isVisible, setIsVisible] = useState(false);
     const { t } = useLanguage();
+    const { data: session, status: sessionStatus } = useSession();
     const pathname = usePathname();
+    const preferenceScope = session?.user?.id ? `user:${session.user.id}` : 'guest';
+    const dismissedKey = `conecta:notificationPromptDismissed:${preferenceScope}`;
 
     useEffect(() => {
-        if (pathname === '/design-preview') {
+        if (sessionStatus === 'loading' || pathname === '/design-preview') {
             setShowPrompt(false);
             return;
         }
@@ -45,15 +49,19 @@ export default function NotificationPrompt() {
         }
 
         // Only show if supported and permission is 'default' (not granted or denied)
-        if ('Notification' in window && Notification.permission === 'default') {
-            const hasDismissed = localStorage.getItem("notificationPromptDismissed");
+        if ('Notification' in window && Notification.permission === 'default' && pathname.startsWith('/dashboard')) {
+            const legacyDismissed = localStorage.getItem('notificationPromptDismissed');
+            const hasDismissed = localStorage.getItem(dismissedKey) || legacyDismissed;
+            if (legacyDismissed && !localStorage.getItem(dismissedKey)) {
+                localStorage.setItem(dismissedKey, 'true');
+            }
             if (!hasDismissed) {
-                // Show after 5 seconds to not be intrusive immediately
-                const timer = setTimeout(() => setShowPrompt(true), 5000);
+                // Ask only after the user has had time to engage with the dashboard.
+                const timer = setTimeout(() => setShowPrompt(true), 20000);
                 return () => clearTimeout(timer);
             }
         }
-    }, [pathname]);
+    }, [dismissedKey, pathname, sessionStatus]);
 
     useEffect(() => {
         if (!showPrompt) {
@@ -74,7 +82,7 @@ export default function NotificationPrompt() {
 
     const handleDismiss = () => {
         setShowPrompt(false);
-        localStorage.setItem("notificationPromptDismissed", "true");
+        localStorage.setItem(dismissedKey, 'true');
     };
 
     const handleEnable = async () => {
@@ -124,7 +132,7 @@ export default function NotificationPrompt() {
                     }
                 }
                 setShowPrompt(false);
-                localStorage.setItem("notificationPromptDismissed", "true");
+                localStorage.setItem(dismissedKey, 'true');
             } else {
                 alert(t.notifications_prompt.permission_denied);
                 handleDismiss();

@@ -64,6 +64,7 @@
         "@types/react": "^18.2.46",
         "@types/react-dom": "^18.2.18",
         "@types/web-push": "^3.6.4",
+        "babel-loader": "^8.4.1",
         "eslint": "^8.56.0",
         "eslint-config-next": "^14.2.21",
         "prisma": "^5.22.0",

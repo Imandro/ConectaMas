@@ -10,7 +10,14 @@ const isLocalBibleContent = ({ url, request }) =>
     request.method === 'GET' &&
     url.origin === self.location.origin &&
     !url.search &&
-    url.pathname === '/bible/es_rvr.json';
+    /^\/bible\/es_(?:rvr|ntbt)\.json$/i.test(url.pathname);
+
+const isBibleChapterApi = ({ url, request }) =>
+    request.method === 'GET' &&
+    url.origin === self.location.origin &&
+    url.pathname === '/api/bible' &&
+    url.searchParams.has('book') &&
+    url.searchParams.has('chapter');
 
 const isStaticAsset = ({ url, request }) =>
     request.method === 'GET' &&
@@ -45,6 +52,16 @@ const withPWA = require('next-pwa')({
             options: {
                 cacheName: 'offline-content-v1',
                 expiration: { maxEntries: 5, maxAgeSeconds: 365 * 24 * 60 * 60 },
+            },
+        },
+        {
+            urlPattern: isBibleChapterApi,
+            handler: 'NetworkFirst',
+            method: 'GET',
+            options: {
+                cacheName: 'bible-chapters-v1',
+                networkTimeoutSeconds: 3,
+                expiration: { maxEntries: 120, maxAgeSeconds: 30 * 24 * 60 * 60 },
             },
         },
         {

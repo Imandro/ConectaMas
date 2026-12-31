@@ -13,6 +13,7 @@ import { saveLastReadingServer, getLastReadingServer } from './actions';
 import { getLastReadingLocal, saveLastReadingLocal } from '@/app/lib/bibleReading';
 import { verses as localVerses } from '@/app/lib/versesData';
 import { isPollingAllowed } from '@/app/lib/networkPolicy';
+import { trackProductEvent } from '@/app/lib/product-events';
 import SecondaryPageShell from '@/app/components/SecondaryUI';
 
 const BOOK_MAPPING: { [key: string]: number } = {
@@ -39,6 +40,23 @@ interface BibleBookData {
     chapters: string[][];
 }
 
+interface NTBTChapterData {
+    numero: number;
+    versiculos: Array<{ numero: number; texto: string }>;
+}
+
+interface NTBTBookData {
+    nombre: string;
+    capitulos: NTBTChapterData[];
+}
+
+interface NTBTBibleData {
+    schema: number;
+    version: string;
+    atribucion: string;
+    libros: NTBTBookData[];
+}
+
 interface BibleChapterText {
     reference: string;
     verses: Array<{ verse: number; text: string }>;
@@ -47,6 +65,7 @@ interface BibleChapterText {
 }
 
 let cachedBibleData: BibleBookData[] | null = null;
+let cachedNTBTData: NTBTBibleData | null = null;
 
 interface BibleVerse {
     id: string;
@@ -93,11 +112,17 @@ export default function BiblePage() {
 
     const [selectedBook, setSelectedBook] = useState(initialBook);
     const [selectedChapter, setSelectedChapter] = useState(initialChapterNum);
+    const [translation, setTranslation] = useState<'rvr' | 'ntbt'>('rvr');
     const [chapterText, setChapterText] = useState<BibleChapterText | null>(null);
     const [loading, setLoading] = useState(false);
     const [helpfulVerses, setHelpfulVerses] = useState<BibleVerse[]>([]);
     const [restoredLabel, setRestoredLabel] = useState<string | null>(null);
     const savedRef = useRef<string>("");
+
+    useEffect(() => {
+        const stored = window.localStorage.getItem('conecta:bible-translation');
+        if (stored === 'ntbt' || stored === 'rvr') setTranslation(stored);
+    }, []);
 
     // Mascot Heartbeat (Bible Reading)
     useEffect(() => {
@@ -157,23 +182,47 @@ export default function BiblePage() {
         
         const loadBibleChapter = async () => {
             try {
-                if (!cachedBibleData) {
-                    const staticRes = await fetch('/bible/es_rvr.json', { cache: 'force-cache' });
-                    if (!staticRes.ok) throw new Error("Static bible not available");
-                    cachedBibleData = await staticRes.json() as BibleBookData[];
+                const apiResponse = await fetch(`/api/bible?book=${encodeURIComponent(selectedBook.name)}&chapter=${selectedChapter}&translation=${translation}`, { cache: 'force-cache' });
+                if (apiResponse.ok) {
+                    const apiChapter = await apiResponse.json() as BibleChapterText;
+                    if (Array.isArray(apiChapter.verses) && apiChapter.verses.length > 0) {
+                        setChapterText(apiChapter);
+                        trackProductEvent('bible_chapter_view', { translation });
+                        return;
+                    }
                 }
-                const bookIdx = BOOK_MAPPING[selectedBook.name];
-                if (bookIdx === undefined) throw new Error("Book index not found");
-                const bookData = cachedBibleData[bookIdx];
-                if (!bookData) throw new Error("Book data not found");
-                const chapterData = bookData.chapters[selectedChapter - 1];
-                if (!chapterData) throw new Error("Chapter data not found");
-                const verses = chapterData.map((v: string, index: number) => ({ verse: index + 1, text: v }));
+
+                let verses: Array<{ verse: number; text: string }>;
+                if (translation === 'ntbt') {
+                    if (!cachedNTBTData) {
+                        const staticRes = await fetch('/bible/es_ntbt.json', { cache: 'force-cache' });
+                        if (!staticRes.ok) throw new Error("NTBT no disponible");
+                        cachedNTBTData = await staticRes.json() as NTBTBibleData;
+                    }
+                    const bookData = cachedNTBTData.libros.find((book) => book.nombre === selectedBook.name) ?? cachedNTBTData.libros[BOOK_MAPPING[selectedBook.name]];
+                    const chapterData = bookData?.capitulos[selectedChapter - 1];
+                    if (!chapterData) throw new Error("Capítulo NTBT no disponible");
+                    verses = chapterData.versiculos.map((verse) => ({ verse: verse.numero, text: verse.texto }));
+                } else {
+                    if (!cachedBibleData) {
+                        const staticRes = await fetch('/bible/es_rvr.json', { cache: 'force-cache' });
+                        if (!staticRes.ok) throw new Error("Static bible not available");
+                        cachedBibleData = await staticRes.json() as BibleBookData[];
+                    }
+                    const bookIdx = BOOK_MAPPING[selectedBook.name];
+                    if (bookIdx === undefined) throw new Error("Book index not found");
+                    const bookData = cachedBibleData[bookIdx];
+                    if (!bookData) throw new Error("Book data not found");
+                    const chapterData = bookData.chapters[selectedChapter - 1];
+                    if (!chapterData) throw new Error("Chapter data not found");
+                    verses = chapterData.map((v: string, index: number) => ({ verse: index + 1, text: v }));
+                }
                 setChapterText({
                     reference: `${selectedBook.name} ${selectedChapter}`,
                     verses,
                     text: verses.map((v) => `${v.verse} ${v.text}`).join(' ')
                 });
+                trackProductEvent('bible_chapter_view', { translation });
             } catch (error) {
                 console.error("Local Bible parsing failed:", error);
                 setChapterText({
@@ -188,7 +237,7 @@ export default function BiblePage() {
         };
 
         loadBibleChapter();
-    }, [selectedBook, selectedChapter]);
+    }, [selectedBook, selectedChapter, translation]);
 
     // Restore last reading position on mount (if no URL params)
     useEffect(() => {
@@ -292,6 +341,29 @@ export default function BiblePage() {
                                     {t.bible.continue_reading?.replace("{position}", restoredLabel) || `Continuando desde ${restoredLabel}`}
                                 </div>
                             )}
+
+                            <div className="mb-3">
+                                <label className="form-label fw-bold" htmlFor="bible-translation">Versión</label>
+                                <select
+                                    id="bible-translation"
+                                    className="form-select"
+                                    value={translation}
+                                    onChange={(e) => {
+                                        const next = e.target.value === 'ntbt' ? 'ntbt' : 'rvr';
+                                        setTranslation(next);
+                                        window.localStorage.setItem('conecta:bible-translation', next);
+                                        trackProductEvent('bible_translation_select', { translation: next });
+                                    }}
+                                >
+                                    <option value="rvr">Reina-Valera (RVR)</option>
+                                    <option value="ntbt">Nueva Traducción BibliaTodo (NTBT)</option>
+                                </select>
+                                {translation === 'ntbt' && (
+                                    <p className="small text-muted mt-2 mb-0">
+                                        NTBT © BibliaTodo Bible Society · <a href="https://www.bibliatodo.org/es/ntbt/" target="_blank" rel="noreferrer">créditos y licencia</a>
+                                    </p>
+                                )}
+                            </div>
 
                             {/* Book Selector */}
                             <div className="mb-3">

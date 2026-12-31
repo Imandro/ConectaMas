@@ -6,16 +6,9 @@ import { useEffect, useState, useCallback, useRef } from 'react';
 import DailyVerse from './components/DailyVerse';
 import LlamiMascot from '../components/LlamiMascot';
 import FeatureTour from './components/FeatureTour';
-import AgePrompt from './components/AgePrompt';
 import ChallengeCard from './components/ChallengeCard';
-import SupportFundingAd from './components/SupportFundingAd';
-import WhatsappModal from '../components/WhatsappModal';
 import WhatsappCard from '../components/WhatsappCard';
-import InstagramModal from '../components/InstagramModal';
 import InstagramCard from '../components/InstagramCard';
-import CheckinModal from '../components/CheckinModal';
-import CountryModal from '../components/CountryModal';
-import DailyQuestionModal from './components/DailyQuestionModal';
 import { languageLocale } from '@/app/lib/languages';
 
 interface DashboardCheckin {
@@ -50,49 +43,28 @@ interface DashboardStats {
 
 import { useLanguage } from '@/app/LanguageContext';
 import { useGuest } from '@/app/components/GuestProvider';
-import { getGuestStats, updateGuestStreak } from '@/app/lib/guest';
+import { getGuestStats } from '@/app/lib/guest';
+import { trackProductEvent } from '@/app/lib/product-events';
 import { useSession } from 'next-auth/react';
 import { getSnapshot, saveSnapshot } from '@/app/lib/offlineStore';
-import { createIdempotencyKey, enqueueOfflineMutation } from '@/app/lib/syncQueueProcessor';
-import AdBanner from '@/app/components/AdBanner';
 
-const MODAL_QUEUE = ['checkin', 'age', 'country', 'whatsapp', 'instagram', 'support', 'dailyQuestions'] as const;
-type ModalId = typeof MODAL_QUEUE[number];
-const SEEN_KEY = 'conectaplus_seen_modals';
 const DASHBOARD_STATS_TTL = 60 * 1000;
-
-function getSeenModals(): string[] {
-    try { return JSON.parse(localStorage.getItem(SEEN_KEY) || '[]'); }
-    catch { return []; }
-}
-
-function markModalSeen(id: string) {
-    const seen = getSeenModals();
-    if (!seen.includes(id)) {
-        seen.push(id);
-        localStorage.setItem(SEEN_KEY, JSON.stringify(seen));
-    }
-}
 
 export default function DashboardHome() {
     const { t, language } = useLanguage();
-    const { isGuest, refreshStats } = useGuest();
+    const { isGuest } = useGuest();
     const { data: session, status: sessionStatus } = useSession();
     const snapshotUserId = isGuest ? 'guest' : ((session?.user as { id?: string } | undefined)?.id || session?.user?.email || 'anonymous');
     const dashboardCacheKey = `dashboard_stats:${snapshotUserId}`;
     const [stats, setStats] = useState<DashboardStats | null>(null);
     const [loading, setLoading] = useState(true);
-    const [checkinLoading, setCheckinLoading] = useState(false);
     const [hasCheckedIn, setHasCheckedIn] = useState(false);
     const [currentDate, setCurrentDate] = useState("");
-    const [dailyQuestions, setDailyQuestions] = useState<unknown[]>([]);
-    const [showDailyQuestions, setShowDailyQuestions] = useState(false);
-    const [activeModal, setActiveModal] = useState<ModalId | null>(null);
-    const modalRef = useRef<HTMLDivElement>(null);
     const statsRequestRef = useRef<{ userId: string; promise: Promise<void> } | null>(null);
     const activeSnapshotUserRef = useRef(snapshotUserId);
     activeSnapshotUserRef.current = snapshotUserId;
     const dashboardStatsTimestampKey = `conecta:dashboard-stats:${snapshotUserId}`;
+    const tourVersionKey = `tour_version:${snapshotUserId}`;
 
     const fetchStats = useCallback(async (force = false) => {
         if (statsRequestRef.current?.userId === snapshotUserId) return statsRequestRef.current.promise;
@@ -179,9 +151,12 @@ export default function DashboardHome() {
             loadGuestStats();
         } else if (sessionStatus !== 'loading') {
             fetchStats();
-            fetchDailyQuestions();
         }
     }, [language, isGuest, sessionStatus, snapshotUserId, fetchStats]);
+
+    useEffect(() => {
+        if (!loading) trackProductEvent('dashboard_view', { guest: isGuest });
+    }, [loading, isGuest]);
 
     useEffect(() => {
         if (isGuest || sessionStatus === 'loading') return;
@@ -195,34 +170,6 @@ export default function DashboardHome() {
             document.removeEventListener('visibilitychange', refreshWhenAvailable);
         };
     }, [fetchStats, isGuest, sessionStatus]);
-
-    const advanceModal = useCallback(() => {
-        if (!activeModal) return;
-        markModalSeen(activeModal);
-        const seen = getSeenModals();
-        const next = MODAL_QUEUE.find(id => !seen.includes(id)) || null;
-        setActiveModal(next);
-    }, [activeModal]);
-
-    useEffect(() => {
-        if (!activeModal) return;
-        const timer = setTimeout(advanceModal, 12000);
-        return () => clearTimeout(timer);
-    }, [activeModal, advanceModal]);
-
-    useEffect(() => {
-        if (isGuest) return;
-        const completedTour = stats?.hasSeenTutorialTour &&
-            localStorage.getItem('tour_version') === '2026-01-new-dashboard';
-        if (completedTour && !activeModal) {
-            const seen = getSeenModals();
-            const next = MODAL_QUEUE.find(id => !seen.includes(id)) || null;
-            if (next) {
-                const t = setTimeout(() => setActiveModal(next), 2000);
-                return () => clearTimeout(t);
-            }
-        }
-    }, [stats, isGuest, activeModal]);
 
     const loadGuestStats = () => {
         const gs = getGuestStats();
@@ -239,85 +186,7 @@ export default function DashboardHome() {
             age: undefined,
             lastChallengeCompleted: undefined,
         });
-        if (gs.hasCheckedInToday) setHasCheckedIn(true);
         setLoading(false);
-    };
-
-    const fetchDailyQuestions = async () => {
-        if (!navigator.onLine || document.hidden) return;
-        try {
-            const today = new Date().toDateString();
-            const lastSeen = localStorage.getItem('seen_daily_questions_date');
-            if (lastSeen === today) return;
-
-            const { getDailyQuestions } = await import('./qa/actions');
-            const questions = await getDailyQuestions();
-
-            if (questions.length > 0) {
-                setDailyQuestions(questions);
-                setTimeout(() => setShowDailyQuestions(true), 2000);
-                localStorage.setItem('seen_daily_questions_date', today);
-            }
-        } catch (e) {
-            console.error("Error fetching daily questions", e);
-        }
-    };
-
-    const handleCheckin = async (mood: string) => {
-        if (checkinLoading || hasCheckedIn) return;
-        setCheckinLoading(true);
-
-        if (isGuest) {
-            // Guest check-in: store locally
-            updateGuestStreak();
-            refreshStats();
-            setHasCheckedIn(true);
-            loadGuestStats();
-            setCheckinLoading(false);
-            return;
-        }
-
-        const idempotencyKey = createIdempotencyKey();
-        const now = new Date();
-        const dayKey = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');
-
-        try {
-            if (navigator.onLine === false) {
-                if (snapshotUserId === 'anonymous') throw new Error('No hay una sesión para guardar el check-in');
-                await enqueueOfflineMutation({
-                    userId: snapshotUserId,
-                    operation: 'CHECK_IN',
-                    route: '/api/checkin',
-                    payload: { mood, dayKey },
-                    idempotencyKey,
-                });
-                setHasCheckedIn(true);
-                return;
-            }
-
-            const res = await fetch('/api/checkin', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
-                body: JSON.stringify({ mood, dayKey, idempotencyKey }),
-            });
-
-            if (res.ok) {
-                setHasCheckedIn(true);
-                // Force clear local cache to ensure fresh data on next fetch
-                localStorage.removeItem(dashboardCacheKey);
-                await fetchStats(true); // Refresh streak and everything
-            } else {
-                const errorData = await res.json();
-                if (res.status === 429) {
-                    setHasCheckedIn(true); // Treat as already checked in if server says so
-                }
-                console.error('Checkin rejected:', errorData.message);
-            }
-        } catch (error) {
-            console.error('Checkin failed:', error);
-        } finally {
-            setCheckinLoading(false);
-        }
     };
 
 
@@ -337,7 +206,7 @@ export default function DashboardHome() {
                         <Sparkles size={14} className="text-warning flex-shrink-0" aria-hidden="true" />
                         <span className="text-muted fw-semibold small text-truncate">{currentDate}</span>
                     </div>
-                    <h1 className="dashboard-greeting-title fw-bold text-primary m-0" style={{ fontSize: 'clamp(1.85rem, 8vw, 2.5rem)', lineHeight: 1.05 }}>{t.dashboard.greeting}, {stats?.name || 'Mario'}</h1>
+                    <h1 className="dashboard-greeting-title fw-bold text-primary m-0" style={{ fontSize: 'clamp(1.85rem, 8vw, 2.5rem)', lineHeight: 1.05 }}>{t.dashboard.greeting}{stats?.name ? `, ${stats.name}` : ''}</h1>
                 </div>
                 <div className="dashboard-header-actions d-flex align-items-center gap-1 flex-shrink-0" aria-label="Acciones del perfil">
                     <Link href="/dashboard/tutorials" aria-label={t.nav.tutorials} className="btn btn-light rounded-circle p-2 d-flex align-items-center justify-content-center" title={t.nav.tutorials}>
@@ -354,12 +223,26 @@ export default function DashboardHome() {
                 </div>
             </header>
 
-            <AdBanner placement="dashboard" />
-
-
-
             <section className="mb-0" id="tour-verse">
                 <DailyVerse />
+            </section>
+
+            <section className="mb-3" aria-label="Ruta diaria">
+                <Link href="/dashboard/checkin" className="text-decoration-none" onClick={() => trackProductEvent('primary_action_click', { action: 'daily_route' })}>
+                    <div className="card ui-surface-elevated border-0 shadow-sm overflow-hidden">
+                        <div className="card-body p-3 d-flex align-items-center gap-3">
+                            <div className="bg-primary-subtle text-primary rounded-circle d-flex align-items-center justify-content-center flex-shrink-0" style={{ width: '44px', height: '44px' }}>
+                                <Sparkles size={21} aria-hidden="true" />
+                            </div>
+                            <div className="min-w-0 flex-grow-1">
+                                <p className="text-uppercase text-muted fw-bold small mb-1" style={{ letterSpacing: '0.08em' }}>Ruta diaria · 5 min</p>
+                                <h2 className="h6 fw-bold text-primary mb-1">{hasCheckedIn ? 'Continúa tu práctica de hoy' : 'Empieza tu práctica de hoy'}</h2>
+                                <p className="small text-muted mb-0">Check-in, Biblia y una reflexión para volver a centrarte.</p>
+                            </div>
+                            <ChevronRight size={20} className="text-primary flex-shrink-0" aria-hidden="true" />
+                        </div>
+                    </div>
+                </Link>
             </section>
 
             <section className="mb-0">
@@ -385,7 +268,7 @@ export default function DashboardHome() {
                                         <div className="bg-success-subtle text-success p-1 rounded-circle d-flex align-items-center justify-content-center" style={{ width: '30px', height: '30px' }}>
                                             <Sun size={18} aria-hidden="true" />
                                         </div>
-                                        <span className="fw-bold text-primary" style={{ fontSize: 'clamp(2rem, 10vw, 2.5rem)', lineHeight: 1 }}>{stats?.streak || 10}</span>
+                                        <span className="fw-bold text-primary" style={{ fontSize: 'clamp(2rem, 10vw, 2.5rem)', lineHeight: 1 }}>{stats?.streak ?? 0}</span>
                                     </div>
 
                                     <h2 className="fw-bold text-primary m-0" style={{ fontSize: '1.25rem', marginLeft: '32px' }}>{t.dashboard.days}</h2>
@@ -395,9 +278,9 @@ export default function DashboardHome() {
                                         <div className="position-relative d-inline-block">
                                             <div className="dashboard-checkin-mascot bg-warning-subtle rounded-circle p-2" style={{ width: '76px', height: '76px' }}>
                                                 <LlamiMascot
-                                                    streak={stats?.streak || 10}
+                                                    streak={stats?.streak ?? 0}
                                                     lastMood={stats?.lastCheckin?.mood}
-                                                    level={stats?.mascot?.level || 2}
+                                                    level={stats?.mascot?.level ?? 0}
                                                     name={stats?.mascot?.name}
                                                 />
                                             </div>
@@ -405,7 +288,7 @@ export default function DashboardHome() {
                                     </div>
                                     <div className="mt-1">
                                         <Link href="/dashboard/llami" className="badge bg-light text-muted rounded-pill px-2 py-1 fw-semibold text-decoration-none">
-                                            {t.dashboard.level} {stats?.mascot?.level || 2}
+                                            {t.dashboard.level} {stats?.mascot?.level ?? '—'}
                                         </Link>
                                     </div>
                                 </div>
@@ -495,7 +378,7 @@ export default function DashboardHome() {
                                         <Trophy size={22} aria-hidden="true" />
                                     </div>
                                     <h3 className="h6 fw-bold text-primary m-0 text-truncate w-100">{t.leagues.title}</h3>
-                                    <small className="text-muted fw-semibold text-truncate w-100" style={{ fontSize: '0.65rem' }}>{stats?.league || "Bronce"}</small>
+                                    <small className="text-muted fw-semibold text-truncate w-100" style={{ fontSize: '0.65rem' }}>{stats?.league || '—'}</small>
                                 </div>
                             </div>
                         </Link>
@@ -562,48 +445,11 @@ export default function DashboardHome() {
             )}
 
             {/* Feature Tour - only for logged-in users */}
-            {!isGuest && stats && (!stats.hasSeenTutorialTour || localStorage.getItem('tour_version') !== '2026-01-new-dashboard') && (
+            {!isGuest && stats && !stats.hasSeenTutorialTour && (
                 <FeatureTour onComplete={() => {
                     setStats((prev: DashboardStats | null) => prev ? { ...prev, hasSeenTutorialTour: true } : null);
-                    localStorage.setItem('tour_version', '2026-01-new-dashboard');
+                    localStorage.setItem(tourVersionKey, '2026-01-new-dashboard');
                 }} />
-            )}
-
-            {/* Progressive modals - one at a time for logged-in users */}
-            {!isGuest && stats && stats.hasSeenTutorialTour && (
-                <div ref={modalRef}>
-                    {activeModal === 'checkin' && (
-                        <CheckinModal
-                            hasCheckedIn={hasCheckedIn}
-                            onCheckin={handleCheckin}
-                            isLoading={checkinLoading}
-                        />
-                    )}
-                    {activeModal === 'age' && (
-                        <AgePrompt missingAge={!stats.age} />
-                    )}
-                    {activeModal === 'country' && (
-                        <CountryModal hasSelectedCountry={!!stats.country} />
-                    )}
-                    {activeModal === 'whatsapp' && (
-                        <WhatsappModal hasJoined={stats.hasJoinedWhatsapp} />
-                    )}
-                    {activeModal === 'instagram' && (
-                        <InstagramModal hasFollowed={stats.hasFollowedInstagram} />
-                    )}
-                    {activeModal === 'support' && (
-                        <section className="mb-5 pb-5 mt-5">
-                            <SupportFundingAd />
-                        </section>
-                    )}
-                    {activeModal === 'dailyQuestions' && (
-                        <DailyQuestionModal
-                            questions={dailyQuestions}
-                            isOpen={showDailyQuestions}
-                            onClose={() => setShowDailyQuestions(false)}
-                        />
-                    )}
-                </div>
             )}
         </div>
     );

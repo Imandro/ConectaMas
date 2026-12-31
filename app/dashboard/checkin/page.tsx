@@ -7,6 +7,7 @@ import { useSession } from 'next-auth/react';
 import { createIdempotencyKey, enqueueOfflineMutation } from '@/app/lib/syncQueueProcessor';
 import { getSnapshot, saveSnapshot } from '@/app/lib/offlineStore';
 import { languageLocale } from '@/app/lib/languages';
+import { trackProductEvent } from '@/app/lib/product-events';
 
 interface Checkin {
     id: string;
@@ -53,6 +54,7 @@ export default function CheckinPage() {
         setMounted(true);
         setCheckins([]);
         void fetchHistory();
+        trackProductEvent('daily_route_checkin_view');
     }, [fetchHistory]);
 
     const handleSave = async () => {
@@ -86,6 +88,7 @@ export default function CheckinPage() {
                 void saveSnapshot('/dashboard/checkin', userId, nextCheckins);
                 setMood(null);
                 setNote('');
+                trackProductEvent('daily_route_checkin_complete', { offline: true });
                 return;
             }
 
@@ -100,6 +103,7 @@ export default function CheckinPage() {
                 setNote('');
                 fetchHistory(); // Refresh calendar
                 alert(t.checkin.saved_alert);
+                trackProductEvent('daily_route_checkin_complete', { offline: false });
             }
         } catch (e) {
             console.error(e);
